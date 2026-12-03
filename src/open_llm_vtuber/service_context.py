@@ -6,7 +6,7 @@ from fastapi import WebSocket
 
 from prompts import prompt_loader
 from .live2d_model import Live2dModel
-from .robot import local_models  # [robot fork hook]
+from .robot import local_models, tts_voices  # [robot fork hook]
 from .asr.asr_interface import ASRInterface
 from .tts.tts_interface import TTSInterface
 from .vad.vad_interface import VADInterface
@@ -451,6 +451,8 @@ class ServiceContext:
         Returns:
         - str: The system prompt with all tool prompts appended.
         """
+        # [robot fork hook] which language the AI answers in: its robot's, else the default (robot/tts_voices.py)
+        persona_prompt = persona_prompt + tts_voices.language_rules(self)
         logger.debug(f"constructing persona_prompt: '''{persona_prompt}'''")
 
         for prompt_name, prompt_file in self.system_config.tool_prompts.items():
