@@ -6,6 +6,7 @@ from fastapi import WebSocket
 
 from prompts import prompt_loader
 from .live2d_model import Live2dModel
+from .robot import local_models, tts_voices  # [robot fork hook]
 from .asr.asr_interface import ASRInterface
 from .tts.tts_interface import TTSInterface
 from .vad.vad_interface import VADInterface
@@ -312,6 +313,8 @@ class ServiceContext:
         self.character_config = config.character_config
 
     def init_live2d(self, live2d_model_name: str) -> None:
+        # [robot fork hook] a licensed default model outside DEPLOY_MODE=local: the first open one
+        live2d_model_name = local_models.usable_name(live2d_model_name)
         logger.info(f"Initializing Live2D: {live2d_model_name}")
         try:
             self.live2d_model = Live2dModel(live2d_model_name)
@@ -448,6 +451,8 @@ class ServiceContext:
         Returns:
         - str: The system prompt with all tool prompts appended.
         """
+        # [robot fork hook] which language the AI answers in: its robot's, else the default (robot/tts_voices.py)
+        persona_prompt = persona_prompt + tts_voices.language_rules(self)
         logger.debug(f"constructing persona_prompt: '''{persona_prompt}'''")
 
         for prompt_name, prompt_file in self.system_config.tool_prompts.items():

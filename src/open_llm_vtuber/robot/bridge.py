@@ -14,11 +14,16 @@ message with the robot it is about ("robot": <id>):
                                                            speaker, the default) or "tablet" (it has
                                                            no speech service)
                         {"type":"avatar","robot","name"}   its tablet's settings picked this avatar model
+                        {"type":"tts_voice","robot","name"}  its tablet's settings picked this TTS voice
+                                                           (robot_voices.yaml, tts_voices.py)
+                        {"type":"output_language","robot","name"}  ...and this output language
 - here -> robot-server: {"type":"emotions","names"}        the default avatar's emotions (every robot)
                         {"type":"emotions","robot","names"}  that robot's avatar emotions: its tablet
                                                            picked its own model (avatar.py)
-                        {"type":"avatar","robot","current","names"}  that robot's avatar model and the
-                                                           ones it can pick (for its tablet's settings)
+                        {"type":"avatar","robot","current","names","tts_voice","tts_voices",
+                         "output_language","output_languages"}  that robot's avatar model, voice and
+                                                           language in use, and the ones it can pick
+                                                           (for its tablet's settings)
                         {"type":"speak","robot","text"}    that robot's Kachaka says this sentence now
 
 Each robot tablet's WebView connects to /client-ws?robot_ticket=<ticket> and is that robot's
@@ -71,8 +76,9 @@ from ..config_manager.utils import scan_config_alts_directory
 from .avatar import DEFAULT_FILE as AVATARS_FILE, PC_LABEL, AvatarStore, model_names, model_of_preset, preset_list, retarget_agent
 from .external_speech import OPERATOR_SPEECH, ExternalSpeech
 from .lipsync import KachakaTiming
+from .tts_voices import LANGUAGE_ATTR, LANGUAGES_STATE_FILE, STATE_FILE as TTS_VOICES_FILE, TtsVoices
 # SAY_KEY, SOURCE_KEY, VOICE_KEY: extra display_text fields; the frontend echoes display_text in audio-play-start
-from .voice import DEFAULT_OUTPUT, OUTPUTS, SAY_KEY, SOURCE_KEY, VOICE_KEY, VoiceOutput, output_of, say_text
+from .voice import DEFAULT_OUTPUT, OUTPUTS, SAY_KEY, SOURCE_KEY, VOICE_KEY, TabletVoice, VoiceOutput, output_of, say_text
 
 if TYPE_CHECKING:
     from ..service_context import ServiceContext
@@ -141,6 +147,9 @@ class RobotLink:
     timing: KachakaTiming          # this Kachaka's learned speaking rate
     voice: VoiceOutput = DEFAULT_OUTPUT   # where it is heard: its own speaker, or its tablet (voice.py)
     model: Live2dModel | None = None      # avatar model its tablet picked (avatar.py); None: the default
+    tts_voice: str | None = None   # TTS voice its tablet picked (tts_voices.py); None: the default voice
+    language: str | None = None    # output language its tablet picked (tts_voices.py); None: the default
+    agent_language: str | None = None   # the language its agent's system prompt was built for
     uid: str | None = None         # its tablet WebView's client uid, while connected
     ctx: "ServiceContext | None" = None   # that client's context, while connected
     agent: object = None           # its own LLM agent (memory), kept across WebView reconnects
@@ -196,6 +205,10 @@ class RobotBridge:
         self.pending: dict[str, str] = {}    # client uid -> robot id, until its context is built
         self.known: set[str] | None = None   # robots registered on robot-server (None: not told yet)
         self.avatars = AvatarStore(os.environ.get("ROBOT_AVATARS_FILE", AVATARS_FILE).strip() or None)
+        self.tts_voices = TtsVoices()   # robot_voices.yaml: the voices a robot can pick
+        self.voice_choices = AvatarStore(os.environ.get("ROBOT_TTS_VOICES_FILE", TTS_VOICES_FILE).strip() or None, what="voice")
+        self.language_choices = AvatarStore(os.environ.get("ROBOT_LANGUAGES_FILE", LANGUAGES_STATE_FILE).strip() or None,
+                                            what="language")
         self._avatar_told: set[str] = set()   # robots told their avatar on this robot-server link
         self._conn = None
         self._task: asyncio.Task | None = None
@@ -206,7 +219,8 @@ class RobotBridge:
         if link is None:
             link = self.robots[robot_id] = RobotLink(
                 robot_id, KachakaTiming(chars_per_sec=self.chars_per_sec, lead_ms=self.lead_ms),
-                model=self._saved_model(robot_id))
+                model=self._saved_model(robot_id), tts_voice=self.voice_choices.get(robot_id),
+                language=self.language_choices.get(robot_id))
         return link
 
     def _saved_model(self, robot_id: str) -> Live2dModel | None:
@@ -219,7 +233,8 @@ class RobotBridge:
                 return Live2dModel(name)
             except Exception as e:
                 logger.warning(f"🎨 {robot_id}: avatar {name} not loaded ({e})")
-        logger.warning(f"🎨 {robot_id}: saved avatar {name} is not in model_dict.json: default avatar")
+        logger.warning(f"🎨 {robot_id}: saved avatar {name} is not in model_dict.json"
+                       f" (or needs DEPLOY_MODE=local): default avatar")
         return None
 
     def avatar(self, link: RobotLink | None) -> Live2dModel | None:
@@ -268,16 +283,21 @@ class RobotBridge:
         link = self.link(robot_id)
         ctx.character_config.conf_uid = robot_conf_uid(ctx.character_config.conf_uid, robot_id)
         self._use_avatar(ctx, link.model)       # before the agent is built with its emotion tags
+        self._use_speech(ctx, link)             # its voice, and its language rules before the agent is built
         self._bind_robot_tool(ctx, robot_id)   # before the agent is built with this context's tools
         if link.agent is None:
             ctx.agent_engine = None   # init_agent keeps an existing agent: build this robot's own
             await ctx.init_agent(ctx.character_config.agent_config, ctx.character_config.persona_prompt)
             link.agent = ctx.agent_engine
+            link.agent_language = self.language_of(link)
             logger.info(f"🤖 {robot_id}: own agent (memory) created")
         ctx.agent_engine = link.agent
         ctx.history_uid = link.history_uid
-        if getattr(link.agent, "_live2d_model", ctx.live2d_model) is not ctx.live2d_model:
-            await retarget_agent(ctx)   # the avatar was changed from the tablet while its page was closed
+        if (getattr(link.agent, "_live2d_model", ctx.live2d_model) is not ctx.live2d_model
+                or link.agent_language != self.language_of(link)):
+            # the avatar or the language was changed from the tablet while its page was closed
+            if await retarget_agent(ctx):
+                link.agent_language = self.language_of(link)
 
     @staticmethod
     def _use_avatar(ctx: "ServiceContext", model: Live2dModel | None) -> None:
@@ -350,11 +370,88 @@ class RobotBridge:
             return   # sent when the link is up again (_set_known)
         model = self.avatar(link)
         msg = {"type": "avatar", "robot": link.robot_id, "names": model_names(),
-               "current": model.live2d_model_name if model is not None else None}
+               "current": model.live2d_model_name if model is not None else None,
+               "tts_voices": self.tts_voices.names, "tts_voice": self.tts_voices.usable(link.tts_voice),
+               "output_languages": self.tts_voices.language_names, "output_language": self.language_of(link)}
         try:
             await self._conn.send(json.dumps(msg, ensure_ascii=False))
         except Exception as e:
             logger.warning(f"{link.robot_id}'s avatar list not sent: {e}")
+
+    def language_of(self, link: RobotLink) -> str | None:
+        """The language this robot speaks now (tts_voices.py): its tablet's pick while its tablet is the
+        voice, else the default one (its own speaker: mouth tracks timed for Japanese)."""
+        if link.voice.name == TabletVoice.name:
+            return self.tts_voices.usable_language(link.language)
+        return self.tts_voices.default_language
+
+    def _use_speech(self, ctx: "ServiceContext", link: RobotLink) -> None:
+        """This robot client's context speaks with the robot's own TTS voice in its language, and
+        its system prompt gets that language's rules (when it is next built: retarget_agent). The
+        context keeps its engine if no voices are listed or that engine cannot be made."""
+        language = self.language_of(link)
+        setattr(ctx, LANGUAGE_ATTR, self.tts_voices.rules(language))
+        engine = self.tts_voices.engine(link.tts_voice, language, ctx.character_config.tts_config)
+        if engine is not None:
+            ctx.tts_engine = engine
+
+    async def _apply_speech(self, link: RobotLink) -> None:
+        """The robot's voice and language changed: its open page's context gets them now, and its
+        agent the new language rules (memory kept). A closed page gets them when it reconnects."""
+        if link.ctx is None:
+            return
+        self._use_speech(link.ctx, link)
+        language = self.language_of(link)
+        if link.agent is not None and link.agent_language != language and link.ctx.agent_engine is link.agent:
+            if await retarget_agent(link.ctx):
+                link.agent_language = language
+                logger.info(f"🗣️ {link.robot_id}: the AI now answers in {language}")
+
+    async def set_tts_voice(self, link: RobotLink, name: str) -> str | None:
+        """This robot speaks with TTS voice `name` from now on, asked from its tablet's settings
+        (robot-server "tts_voice"). Only this robot's voice changes: its character, memory,
+        conversation and avatar stay. Saved for its next connections. An error text, or None."""
+        base = (link.ctx or self.ws_handler.default_context_cache).character_config.tts_config
+        if name not in self.tts_voices.names:
+            error = f"unknown voice: {name}"
+        elif self.tts_voices.engine(name, self.language_of(link), base) is None:
+            error = f"voice {name} could not be made (see the VTuber log)"
+        else:
+            error = None
+        if error is not None:
+            logger.warning(f"🗣️ {link.robot_id}: {error}")
+            await self.announce_avatar(link)   # its tablet shows the voice it still has
+            return error
+        link.tts_voice = name
+        self.voice_choices.set(link.robot_id, name)
+        await self._apply_speech(link)   # its avatar page is open: the next sentence has the new voice
+        logger.info(f"🗣️ {link.robot_id}: voice is now {name} (this robot only)")
+        await self.announce_avatar(link)
+        return None
+
+    async def set_language(self, link: RobotLink, name: str) -> str | None:
+        """This robot's AI answers in language `name` from now on, and its voice speaks it, asked
+        from its tablet's settings (robot-server "output_language"). Used while its tablet is the
+        voice. Only this robot changes; its character, memory, conversation and avatar stay. Saved
+        for its next connections. An error text, or None."""
+        base = (link.ctx or self.ws_handler.default_context_cache).character_config.tts_config
+        if name not in self.tts_voices.language_names:
+            error = f"unknown language: {name}"
+        elif self.tts_voices.names and self.tts_voices.engine(link.tts_voice, name, base) is None:
+            error = f"no {name} voice could be made (see the VTuber log)"
+        else:
+            error = None
+        if error is not None:
+            logger.warning(f"🗣️ {link.robot_id}: {error}")
+            await self.announce_avatar(link)   # its tablet shows the language it still has
+            return error
+        link.language = name
+        self.language_choices.set(link.robot_id, name)
+        await self._apply_speech(link)
+        logger.info(f"🗣️ {link.robot_id}: output language is now {name} (this robot only;"
+                    f" in use while its tablet is the voice, now {self.language_of(link)})")
+        await self.announce_avatar(link)
+        return None
 
     def _bind_robot_tool(self, ctx: "ServiceContext", robot_id: str) -> None:
         """This robot client's "kachaka" tool acts on this robot only: its process (started lazily by
@@ -684,8 +781,12 @@ class RobotBridge:
             voice = OUTPUTS.get(msg.get("output"))
             link = self.link(robot_id)
             if voice is not None and voice is not link.voice:
+                before = self.language_of(link)
                 link.voice = voice
                 logger.info(f"🔈 {robot_id} voice output: {voice.name}")
+                if self.language_of(link) != before:   # its language is used only while its tablet is the voice
+                    await self._apply_speech(link)
+                    await self.announce_avatar(link)
         elif kind == "heard" and isinstance(msg.get("text"), str) and msg["text"].strip():
             await self.on_heard(robot_id, msg["text"].strip())
         elif kind == "teleop":
@@ -698,6 +799,12 @@ class RobotBridge:
         elif kind == "avatar" and isinstance(msg.get("name"), str):
             # [robot fork hook] its tablet's settings picked another avatar model (avatar.py)
             await self.set_avatar(self.link(robot_id), msg["name"])
+        elif kind == "tts_voice" and isinstance(msg.get("name"), str):
+            # [robot fork hook] its tablet's settings picked another voice (tts_voices.py)
+            await self.set_tts_voice(self.link(robot_id), msg["name"])
+        elif kind == "output_language" and isinstance(msg.get("name"), str):
+            # [robot fork hook] its tablet's settings picked another output language (tts_voices.py)
+            await self.set_language(self.link(robot_id), msg["name"])
         elif kind == "spoke":
             timing = self.link(robot_id).timing
             timing.observe(int(msg.get("chars", 0)), int(msg.get("ms", 0)))
