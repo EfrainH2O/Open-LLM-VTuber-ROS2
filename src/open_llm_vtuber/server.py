@@ -18,6 +18,7 @@ from .routes import init_client_ws_route, init_webtool_routes, init_proxy_route
 from .service_context import ServiceContext
 from .config_manager.utils import Config
 from .robot.frontend import ROBOT_WEB_DIR, RobotFrontend  # [robot fork hook]
+from .robot import local_models  # [robot fork hook]
 
 
 # Create a custom StaticFiles class that adds CORS headers
@@ -130,6 +131,8 @@ class WebSocketServer:
             CORSStaticFiles(directory="live2d-models"),
             name="live2d-models",
         )
+        # [robot fork hook] licensed avatar models: only with DEPLOY_MODE=local (robot/local_models.py)
+        local_models.mount(self.app, CORSStaticFiles)
         self.app.mount(
             "/bg",
             CORSStaticFiles(directory="backgrounds"),

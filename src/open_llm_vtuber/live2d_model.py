@@ -2,6 +2,8 @@ import json
 import chardet
 from loguru import logger
 
+from .robot import local_models  # [robot fork hook]
+
 # This class will only prepare the payload for the live2d model
 # the process of sending the payload should be done by the caller
 # This class is **Not responsible** for sending the payload to the server
@@ -104,7 +106,8 @@ class Live2dModel:
 
         try:
             file_content = self._load_file_content(self.model_dict_path)
-            model_dict = json.loads(file_content)
+            # [robot fork hook] licensed models only with DEPLOY_MODE=local (robot/local_models.py)
+            model_dict = local_models.visible(json.loads(file_content))
         except FileNotFoundError as file_e:
             logger.critical(
                 f"Model dictionary file not found at {self.model_dict_path}."

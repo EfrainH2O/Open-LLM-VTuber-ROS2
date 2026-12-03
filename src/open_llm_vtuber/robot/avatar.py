@@ -30,6 +30,8 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
+from . import local_models
+
 if TYPE_CHECKING:
     from ..service_context import ServiceContext
 
@@ -38,7 +40,8 @@ DEFAULT_FILE = "robot_state/avatars.json"
 
 
 def model_names(model_dict_path: str = "model_dict.json") -> list[str]:
-    """The avatar models a robot can pick: every model_dict.json entry with a name and a url."""
+    """The avatar models a robot can pick: every model_dict.json entry with a name and a url, the
+    licensed ones only with DEPLOY_MODE=local (local_models.py)."""
     try:
         with open(model_dict_path, encoding="utf-8") as f:
             entries = json.load(f)
@@ -47,6 +50,7 @@ def model_names(model_dict_path: str = "model_dict.json") -> list[str]:
         return []
     if not isinstance(entries, list):
         return []
+    entries = local_models.visible(entries)
     return [e["name"] for e in entries
             if isinstance(e, dict) and isinstance(e.get("name"), str) and e["name"] and e.get("url")]
 
@@ -68,17 +72,19 @@ def model_of_preset(filename) -> str | None:
 
 
 class AvatarStore:
-    """robot id -> the name of the avatar model its tablet picked. `path` None: in memory only."""
+    """robot id -> the name of the avatar model its tablet picked (or of its voice, tts_voices.py:
+    `what`). `path` None: in memory only."""
 
-    def __init__(self, path: str | None):
+    def __init__(self, path: str | None, what: str = "avatar"):
         self.path = Path(path) if path else None
+        self.what = what
         self.models: dict[str, str] = {}
         if self.path is not None and self.path.is_file():
             try:
                 data = json.loads(self.path.read_text(encoding="utf-8"))
                 self.models = {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str)}
             except (OSError, ValueError, AttributeError) as e:
-                logger.warning(f"🎨 Saved avatar choices not read ({self.path}: {e}): every robot starts with the default")
+                logger.warning(f"🎨 Saved {self.what} choices not read ({self.path}: {e}): every robot starts with the default")
 
     def get(self, robot_id: str) -> str | None:
         return self.models.get(robot_id)
@@ -93,7 +99,7 @@ class AvatarStore:
             tmp.write_text(json.dumps(self.models, indent=1, sort_keys=True), encoding="utf-8")
             os.replace(tmp, self.path)   # never a half-written file
         except OSError as e:
-            logger.warning(f"🎨 {robot_id}'s avatar choice not saved ({e}): it lasts until the VTuber restarts")
+            logger.warning(f"🎨 {robot_id}'s {self.what} choice not saved ({e}): it lasts until the VTuber restarts")
 
 
 async def retarget_agent(ctx: "ServiceContext") -> bool:
