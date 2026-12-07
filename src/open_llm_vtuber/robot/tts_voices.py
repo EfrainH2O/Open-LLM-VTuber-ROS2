@@ -1,16 +1,21 @@
-"""Each robot's own TTS voice and output language (CLAUDE.md 3.7): the same character, heard with
-another voice type, speaking another language.
+"""Each robot's own TTS voice and languages (CLAUDE.md 3.7): the same character, heard with another
+voice type, speaking another language.
 
-A robot's tablet picks, in its settings (tab Voice, only while the tablet is the voice), one voice
-type and one output language listed in robot_voices.yaml: e.g. feminine / neutral / masculine, and
-japanese / english. Only that robot changes. Its character (persona), memory, conversation and
-avatar model stay, and no other robot or client is touched.
-- The voice type and the language pick its context's TTS engine.
-- The language also picks the rules appended to its agent's persona (`prompt`): which language the
-  AI answers in, whatever language the person speaks or earlier messages were in.
-The tablet sends them through robot-server ({"type":"tts_voice"|"output_language","robot","name"})
-and gets each robot's state and the lists back in the "avatar" message ("tts_voice",
-"tts_voices", "output_language", "output_languages").
+robot-server stores one voice type and one language of robot_voices.yaml (e.g. feminine / neutral /
+masculine, and japanese / english) per robot (its tablet's settings, tab Voice) and per operator
+(the web app's Settings page), and tells the bridge what a robot uses now ({"type":"settings",
+"robot","tts_voice","tts_language","ai_language",...}): its own, or its operator's while it is
+teleoperated. Only that robot changes. Its character (persona), memory, conversation and avatar
+model stay, and no other robot or client is touched.
+- The voice type and `tts_language` (the language of the settings in use: what the operator speaks,
+  no translation) pick its context's TTS engine.
+- `ai_language` is always the robot's own. It picks the rules appended to its agent's persona
+  (`prompt`): which language the AI answers in, whatever language the person speaks or earlier
+  messages were in (also the operator's, while teleoperated). Its `reminder` is added to every LLM
+  request of that agent, not kept in its memory (basic_memory_agent hook, REMINDER_ATTR).
+- Each language's `code` is its Whisper language code: robot-server sends an operator's push-to-talk
+  to the Whisper of their language.
+The names, the defaults and the codes go to robot-server in the bridge's "options" message.
 
 robot_voices.yaml sits next to conf.yaml (vtuber-conf/ in our compose; ROBOT_VOICES_FILE sets
 another path). Each voice overrides conf.yaml's tts_config: `tts_model` (default: conf.yaml's) and
@@ -22,16 +27,14 @@ voice). `default` and `default_language` name what a robot that never picked use
 No file, or no voice / language in it: that list is empty, the tablet shows no choice, and every
 robot speaks with conf.yaml's tts_config / gets no language rules.
 
-The robot's language is used only while its tablet is the voice. While its own speaker is the voice
-("Kachaka voice" on: the TTS audio is only a muted mouth track timed for Japanese, and Kachaka's
-English is untested) it speaks the default language; the "avatar" message then says so.
+The robot's languages are used only while its tablet is the voice (always while teleoperated). While
+its own speaker is the voice ("Kachaka voice" on: the TTS audio is only a muted mouth track timed
+for Japanese, and Kachaka's English is untested) it speaks the default language.
 
 Every other context (the default one, a PC browser) gets the default language's rules
-(`language_rules`, called by ServiceContext.construct_system_prompt).
+(`language_rules`, called by ServiceContext.construct_system_prompt) and no reminder.
 
-The choices are kept per robot like the avatar (ROBOT_TTS_VOICES_FILE and ROBOT_LANGUAGES_FILE,
-default robot_state/tts_voices.json and robot_state/languages.json, the vtuber-state volume). The
-file is read once at start: restart the VTuber after editing it.
+The file is read once at start: restart the VTuber after editing it.
 """
 
 from __future__ import annotations
@@ -54,9 +57,8 @@ if TYPE_CHECKING:
 
 FILE_ENV = "ROBOT_VOICES_FILE"
 FILE_NAME = "robot_voices.yaml"
-STATE_FILE = "robot_state/tts_voices.json"
-LANGUAGES_STATE_FILE = "robot_state/languages.json"
 LANGUAGE_ATTR = "robot_language_rules"   # set on a robot client's context by the bridge
+REMINDER_ATTR = "robot_turn_reminder"    # set on a robot's agent by the bridge, read by BasicMemoryAgent._to_messages
 VOICES_MAX = 20
 NAME_MAX = 64
 
@@ -179,6 +181,17 @@ class TtsVoices:
         """The persona rules of a language ("" if none)."""
         rules = self.languages.get(self.usable_language(language) or "", {}).get("prompt")
         return rules if isinstance(rules, str) else ""
+
+    def reminder(self, language: str | None) -> str:
+        """The line added to every LLM request of a robot whose AI answers in `language` ("" if none)."""
+        text = self.languages.get(self.usable_language(language) or "", {}).get("reminder")
+        return text.strip() if isinstance(text, str) else ""
+
+    @property
+    def codes(self) -> dict[str, str]:
+        """language -> its Whisper code (`code`), for the operators' push-to-talk (robot-server)."""
+        return {name: code for name, spec in self.languages.items()
+                if isinstance(code := spec.get("code"), str) and code.isalpha()}
 
     def engine(self, name: str | None, language: str | None, base: "TTSConfig") -> "TTSInterface | None":
         """The engine of voice `name` in `language` (the defaults if not listed), over conf.yaml's
