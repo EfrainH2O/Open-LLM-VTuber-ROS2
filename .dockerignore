@@ -10,10 +10,10 @@
 # Default templates retained
 !/config_templates/**
 
-# Live2D models - ignore non-defaults
+# Live2D models: none in the image (robot fork: start-app links the private repo's vtuber-conf/ ones)
 live2d-models/*
-!live2d-models/mao_pro/**
-!live2d-models/shizuku/**
+!live2d-models/README.md
+live2d-models-local
 
 # Characters
 characters/*

@@ -75,6 +75,12 @@ RUN printf '%s\n' \
   '  rm -rf /app/live2d-models && ln -s /app/conf/live2d-models /app/live2d-models' \
   'fi' \
   '' \
+  '# 3b) [robot fork hook] licensed avatar models: linked only with DEPLOY_MODE=local (robot/local_models.py)' \
+  'rm -rf /app/live2d-models-local' \
+  'if [ "${DEPLOY_MODE:-}" = "local" ] && [ -d "/app/conf/live2d-models-local" ]; then' \
+  '  ln -s /app/conf/live2d-models-local /app/live2d-models-local' \
+  'fi' \
+  '' \
   '# 4) characters' \
   'if [ -d "/app/conf/characters" ]; then' \
   '  rm -rf /app/characters && ln -s /app/conf/characters /app/characters' \

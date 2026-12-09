@@ -1,24 +1,27 @@
-"""Each robot's own avatar model (CLAUDE.md 3.7, 3.8): one robot's tablet changes its Live2D
-model without touching any other robot's.
+"""Each robot's own avatar model (CLAUDE.md 3.7, 3.8): one robot shows its Live2D model without
+touching any other robot's.
+
+robot-server stores each robot's avatar (picked in its tablet app's settings, tab "Avatar"), and
+each operator's (the web app's Settings page), and tells the bridge which one a robot shows now:
+its own, or its operator's while it is teleoperated ({"type":"settings","robot","avatar",...},
+bridge.apply_settings). A change touches only that robot: the avatar on its tablet, the emotion
+tags its agent is told to use and takes out of its replies, and its operator's emotion wheel. The
+character, the robot's memory and its conversation stay; other robots and other clients are not
+touched. The names a robot or an operator can pick come from model_names(), sent to robot-server
+in the "options" message. A robot that has none, or whose model left model_dict.json, shows
+conf.yaml's live2d_model_name.
 
 The tablet's WebView shows upstream's settings menu "Character Preset" (General tab). For a robot
-client the bridge fills it with the avatar models of model_dict.json instead of the characters
-(`fetch-configs` -> `config-files`, one entry "model:<name>" per model), and picking one
-(`switch-config` with that file) changes only that robot: the avatar on its tablet, the emotion
-tags its agent is told to use and takes out of its replies, and its operator's emotion wheel.
-The character, the robot's memory and its conversation stay; other robots and other clients are
-not touched. The same choice is in the tablet app's settings (tab "Avatar"): the tablet sends it
-through robot-server ({"type":"avatar","robot","name"}), and gets each robot's avatar and the list
-back ({"type":"avatar","robot","current","names"}).
+client it lists only the model the robot shows (`fetch-configs` -> `config-files`, an entry
+"model:<name>"): the tablet's settings pick it, so another one picked there is refused.
 
 A PC browser's menu lists the characters as upstream, then the models ("Avatar: <name>"). Picking
 a model there changes only that page's avatar, saved nowhere; its agent (the shared one) keeps the
 default model's emotion tags, so a model should use the same emotionMap names (ours all do).
 
-The choice is kept per robot in a small JSON file (ROBOT_AVATARS_FILE, default
-robot_state/avatars.json; a Docker volume in our compose), so it survives tablet reloads and
-VTuber restarts. A robot that never chose, or whose model left model_dict.json, shows conf.yaml's
-live2d_model_name.
+Until 2026-12-07 this VTuber kept each robot's avatar, voice type and language itself, in small
+JSON files (robot_state/, the vtuber-state volume). saved_choices() reads them, and the bridge
+sends them to robot-server once per link, which takes them over for robots with no settings yet.
 """
 
 from __future__ import annotations
@@ -30,15 +33,21 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
+from . import local_models
+
 if TYPE_CHECKING:
     from ..service_context import ServiceContext
 
 PRESET_PREFIX = "model:"   # marks a menu entry as an avatar model, not a character file
-DEFAULT_FILE = "robot_state/avatars.json"
+# Where the old per-robot choices are (see the module docstring): field -> (env variable, default file)
+SAVED_FILES = {"avatar": ("ROBOT_AVATARS_FILE", "robot_state/avatars.json"),
+               "tts_voice": ("ROBOT_TTS_VOICES_FILE", "robot_state/tts_voices.json"),
+               "language": ("ROBOT_LANGUAGES_FILE", "robot_state/languages.json")}
 
 
 def model_names(model_dict_path: str = "model_dict.json") -> list[str]:
-    """The avatar models a robot can pick: every model_dict.json entry with a name and a url."""
+    """The avatar models a robot can pick: every model_dict.json entry with a name and a url, the
+    licensed ones only with DEPLOY_MODE=local (local_models.py)."""
     try:
         with open(model_dict_path, encoding="utf-8") as f:
             entries = json.load(f)
@@ -47,6 +56,7 @@ def model_names(model_dict_path: str = "model_dict.json") -> list[str]:
         return []
     if not isinstance(entries, list):
         return []
+    entries = local_models.visible(entries)
     return [e["name"] for e in entries
             if isinstance(e, dict) and isinstance(e.get("name"), str) and e["name"] and e.get("url")]
 
@@ -67,33 +77,23 @@ def model_of_preset(filename) -> str | None:
     return None
 
 
-class AvatarStore:
-    """robot id -> the name of the avatar model its tablet picked. `path` None: in memory only."""
-
-    def __init__(self, path: str | None):
-        self.path = Path(path) if path else None
-        self.models: dict[str, str] = {}
-        if self.path is not None and self.path.is_file():
-            try:
-                data = json.loads(self.path.read_text(encoding="utf-8"))
-                self.models = {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str)}
-            except (OSError, ValueError, AttributeError) as e:
-                logger.warning(f"🎨 Saved avatar choices not read ({self.path}: {e}): every robot starts with the default")
-
-    def get(self, robot_id: str) -> str | None:
-        return self.models.get(robot_id)
-
-    def set(self, robot_id: str, name: str) -> None:
-        self.models[robot_id] = name
-        if self.path is None:
-            return
+def saved_choices() -> dict[str, dict[str, str]]:
+    """The avatar, voice type and language each robot's tablet picked while this VTuber kept them
+    (SAVED_FILES), robot id -> {field: name}. Read only (see the module docstring)."""
+    out: dict[str, dict[str, str]] = {}
+    for field, (env, default) in SAVED_FILES.items():
+        path = Path(os.environ.get(env, "").strip() or default)
+        if not path.is_file():
+            continue
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_name(self.path.name + ".tmp")
-            tmp.write_text(json.dumps(self.models, indent=1, sort_keys=True), encoding="utf-8")
-            os.replace(tmp, self.path)   # never a half-written file
-        except OSError as e:
-            logger.warning(f"🎨 {robot_id}'s avatar choice not saved ({e}): it lasts until the VTuber restarts")
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            logger.warning(f"🎨 Old {field} choices not read ({path}: {e})")
+            continue
+        for robot_id, name in (data.items() if isinstance(data, dict) else []):
+            if isinstance(robot_id, str) and isinstance(name, str):
+                out.setdefault(robot_id, {})[field] = name
+    return out
 
 
 async def retarget_agent(ctx: "ServiceContext") -> bool:

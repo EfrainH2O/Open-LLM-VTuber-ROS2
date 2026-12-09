@@ -5,10 +5,11 @@ conf.yaml
 /backgrounds/*
 !/backgrounds/README.md
 
-# ignore non-default live2d models
+# ignore every live2d model: none is kept in this public repo (robot fork: they are in the
+# private repo's vtuber-conf/, licensed ones in live2d-models-local/, see robot/local_models.py)
 /live2d-models/*
-!/live2d-models/mao_pro
-!/live2d-models/shizuku
+!/live2d-models/README.md
+/live2d-models-local
 
 # ignore non-default character configs
 /characters/*
@@ -80,5 +81,4 @@ tmp/
 private/
 mcp_servers.json
 FORK.md
-tests/
 .vscode/

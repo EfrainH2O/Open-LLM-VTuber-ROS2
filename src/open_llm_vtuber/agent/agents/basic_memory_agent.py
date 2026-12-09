@@ -246,7 +246,10 @@ class BasicMemoryAgent(AgentInterface):
         user_content = []
         text_prompt = self._to_text_prompt(input_data)
         if text_prompt:
-            user_content.append({"type": "text", "text": text_prompt})
+            # [robot fork hook] a robot's AI is reminded of its language in every request; its memory
+            # keeps only text_prompt (robot/tts_voices.py, REMINDER_ATTR)
+            reminder = getattr(self, "robot_turn_reminder", "")
+            user_content.append({"type": "text", "text": f"{text_prompt}\n\n{reminder}" if reminder else text_prompt})
 
         if input_data.images:
             image_added = False
